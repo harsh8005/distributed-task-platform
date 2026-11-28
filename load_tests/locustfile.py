@@ -41,7 +41,7 @@ class TaskPlatformUser(HttpUser):
 
     @task(5)
     def submit_compute_job(self):
-        """Submit a compute job with random priority and idempotency key."""
+        """Submit realistic mixed-workload jobs with random priority and idempotency key."""
         if not self.token:
             return
 
@@ -49,16 +49,47 @@ class TaskPlatformUser(HttpUser):
         idempotency_key = f"load-{uuid.uuid4()}"
         correlation_id = f"trace-{uuid.uuid4()}"
 
-        payload = {
-            "job_type": "math",
-            "priority": priority,
-            "idempotency_key": idempotency_key,
-            "correlation_id": correlation_id,
-            "payload": {
-                "action": "sum",
-                "numbers": [random.randint(1, 1000) for _ in range(5)],
-            },
-        }
+        workload_choice = random.choice(["math", "report", "batch_transform"])
+        if workload_choice == "report":
+            payload = {
+                "job_type": "report",
+                "priority": priority,
+                "idempotency_key": idempotency_key,
+                "correlation_id": correlation_id,
+                "payload": {
+                    "action": "report",
+                    "title": "Hourly Sales Summary",
+                    "group_by": "region",
+                    "sum_field": "amount",
+                    "rows": [
+                        {"region": "us-east", "amount": random.randint(10, 500)},
+                        {"region": "eu-west", "amount": random.randint(10, 500)},
+                    ],
+                },
+            }
+        elif workload_choice == "batch_transform":
+            payload = {
+                "job_type": "etl",
+                "priority": priority,
+                "idempotency_key": idempotency_key,
+                "correlation_id": correlation_id,
+                "payload": {
+                    "action": "batch_transform",
+                    "operations": ["strip", "lower", "deduplicate"],
+                    "items": [" Alice@Example.COM ", "bob@example.com", "alice@example.com"],
+                },
+            }
+        else:
+            payload = {
+                "job_type": "math",
+                "priority": priority,
+                "idempotency_key": idempotency_key,
+                "correlation_id": correlation_id,
+                "payload": {
+                    "action": "sum",
+                    "numbers": [random.randint(1, 1000) for _ in range(5)],
+                },
+            }
 
         resp = self.client.post("/jobs", json=payload, headers=self.headers, name="Jobs: Create")
         if resp.status_code == 201:

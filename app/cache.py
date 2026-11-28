@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import suppress
 
 import redis
@@ -8,6 +9,7 @@ import redis
 from app.config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger("dtp.cache")
 
 
 class CacheClient:
@@ -18,13 +20,20 @@ class CacheClient:
     def get_json(self, key: str) -> dict | list | str | int | float | None:
         if not self._client:
             return None
-        value = self._client.get(key)
-        return json.loads(value) if value else None
+        try:
+            value = self._client.get(key)
+            return json.loads(value) if value else None
+        except Exception as exc:
+            logger.warning("Redis cache read failed for key '%s': %s", key, exc)
+            return None
 
     def set_json(self, key: str, value: object, ttl_seconds: int = 60) -> None:
         if not self._client:
             return
-        self._client.set(key, json.dumps(value), ex=ttl_seconds)
+        try:
+            self._client.set(key, json.dumps(value), ex=ttl_seconds)
+        except Exception as exc:
+            logger.warning("Redis cache write failed for key '%s': %s", key, exc)
 
     def delete(self, key: str) -> None:
         if not self._client:

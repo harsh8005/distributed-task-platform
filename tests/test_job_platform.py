@@ -5,12 +5,12 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
-from app.models import User
+from app.models import OutboxEvent, User
 from app.routers import auth as auth_routes
 from app.routers import jobs as job_routes
-from app.schemas import JobCreate, JobRetryRequest, UserCreate, UserLogin
+from app.schemas import JobCreate, JobRetryRequest, RefreshTokenRequest, UserCreate, UserLogin
 from app.services import claim_next_job, create_job, create_user, get_job, list_job_attempts
-from worker import process_claimed_job
+from worker import process_claimed_job, process_payload
 
 
 def create_test_user(db_session) -> User:
@@ -275,6 +275,155 @@ def test_opentelemetry_tracing_helpers():
 
     ctx = extract_trace_context(headers)
     assert ctx is None or ctx is not None  # verifies no crash
+
+
+def test_auth_refresh_token_round_trip_and_validation(db_session):
+    payload = UserCreate(email="refresh@example.com", password="strong-password", full_name="Refresh User")
+    auth_routes.register(payload, db=db_session)
+    tokens = auth_routes.login(UserLogin(email="refresh@example.com", password="strong-password"), db=db_session)
+
+    refreshed = auth_routes.refresh_tokens(RefreshTokenRequest(refresh_token=tokens.refresh_token), db=db_session)
+    assert refreshed.access_token
+    assert refreshed.refresh_token
+    assert refreshed.token_type == "bearer"
+
+    with pytest.raises(HTTPException) as exc_info:
+        auth_routes.refresh_tokens(RefreshTokenRequest(refresh_token=tokens.access_token), db=db_session)
+    assert exc_info.value.status_code == 401
+
+
+def test_immediate_retry_uses_transactional_outbox(db_session):
+    from sqlalchemy import select
+
+    user = create_test_user(db_session)
+    created = create_job(db_session, owner=user, payload={"action": "fail", "message": "transient"}, max_attempts=1)
+    claimed = claim_next_job(db_session, worker_id="w-outbox-retry")
+    assert claimed is not None
+    process_claimed_job(db_session, claimed)
+
+    retried = job_routes.retry_single_job(created.id, JobRetryRequest(delay_seconds=0), db=db_session, current_user=user)
+    assert retried.status == "queued"
+
+    retry_event = db_session.scalar(
+        select(OutboxEvent).where(OutboxEvent.event_type == "job.retried")
+    )
+    assert retry_event is not None
+    assert retry_event.payload["job_id"] == created.id
+    assert retry_event.status == "published"
+
+
+def test_cache_client_gracefully_handles_redis_errors():
+    from app.cache import CacheClient
+
+    class BrokenRedis:
+        def get(self, _key):
+            raise ConnectionError("Redis unavailable")
+
+        def set(self, _key, _value, ex=None):
+            raise ConnectionError("Redis unavailable")
+
+    client = CacheClient()
+    client._client = BrokenRedis()
+
+    assert client.get_json("dashboard:stats") is None
+    client.set_json("dashboard:stats", {"total_jobs": 1}, ttl_seconds=10)
+
+
+def test_broker_resets_connection_on_publish_failure():
+    from app.broker import BrokerClient, QueueMessage
+
+    class BrokenChannelConnection:
+        is_open = True
+
+        def channel(self):
+            raise ConnectionError("AMQP channel closed")
+
+        def close(self):
+            pass
+
+    client = BrokerClient()
+    client.enabled = True
+    client._connection = BrokenChannelConnection()
+
+    ok = client.publish(QueueMessage(job_id="job-123"))
+    assert ok is False
+    assert client._connection is None
+
+
+def test_worker_real_world_handlers_webhook_report_and_batch_transform(db_session, monkeypatch):
+    import httpx
+
+    class FakeResponse:
+        def __init__(self, status_code: int, text: str = '{"ok":true}'):
+            self.status_code = status_code
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                request = httpx.Request("POST", "https://hooks.example.com/events")
+                response = httpx.Response(self.status_code, request=request)
+                raise httpx.HTTPStatusError(f"HTTP {self.status_code}", request=request, response=response)
+
+    monkeypatch.setattr(httpx, "request", lambda **_kwargs: FakeResponse(200))
+    webhook_res = process_payload(
+        {
+            "action": "webhook",
+            "url": "https://hooks.example.com/events",
+            "method": "POST",
+            "body": {"event": "order.paid"},
+        }
+    )
+    assert webhook_res["action"] == "webhook"
+    assert webhook_res["status_code"] == 200
+
+    # Non-2xx webhook triggers worker retry/DLQ lifecycle cleanly
+    monkeypatch.setattr(httpx, "request", lambda **_kwargs: FakeResponse(503))
+    user = create_test_user(db_session)
+    failed_hook = create_job(
+        db_session,
+        owner=user,
+        job_type="webhook",
+        payload={"action": "webhook", "url": "https://hooks.example.com/events", "body": {"id": 1}},
+        max_attempts=1,
+    )
+    claimed = claim_next_job(db_session, worker_id="w-hook")
+    assert claimed is not None
+    process_claimed_job(db_session, claimed)
+    db_session.refresh(failed_hook)
+    assert failed_hook.status == "dead_letter"
+    assert "503" in (failed_hook.last_error or "")
+
+    with pytest.raises(ValueError):
+        process_payload({"action": "webhook", "url": "ftp://invalid.example.com"})
+
+    report_res = process_payload(
+        {
+            "action": "report",
+            "title": "Sales",
+            "group_by": "region",
+            "sum_field": "amount",
+            "rows": [
+                {"region": "us", "amount": 10.5},
+                {"region": "eu", "amount": 4.5},
+                {"region": "us", "amount": 5.0},
+            ],
+        }
+    )
+    assert report_res["row_count"] == 3
+    assert report_res["total"] == 20.0
+    assert report_res["grouped_totals"] == {"us": 15.5, "eu": 4.5}
+
+    etl_res = process_payload(
+        {
+            "action": "batch_transform",
+            "operations": ["strip", "lower", "deduplicate", "sort"],
+            "items": [" Bob@Example.COM ", "alice@example.com", "bob@example.com"],
+        }
+    )
+    assert etl_res["input_count"] == 3
+    assert etl_res["output_count"] == 2
+    assert etl_res["items"] == ["alice@example.com", "bob@example.com"]
+
 
 
 

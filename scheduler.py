@@ -1,20 +1,31 @@
 from __future__ import annotations
 
 import logging
+import signal
 import time
 
 from sqlalchemy.orm import Session
-from sqlalchemy import update
 
-from app.broker import QueueMessage, broker
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Job
 from app.services import due_scheduled_jobs, recover_orphaned_jobs
 
 settings = get_settings()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("dtp.scheduler")
+
+SHUTDOWN_REQUESTED = False
+
+
+def handle_shutdown(signum, frame):
+    global SHUTDOWN_REQUESTED
+    if not SHUTDOWN_REQUESTED:
+        logger.info("Scheduler shutdown requested. Exiting after current tick...")
+        SHUTDOWN_REQUESTED = True
+
+
+signal.signal(signal.SIGINT, handle_shutdown)
+signal.signal(signal.SIGTERM, handle_shutdown)
 
 
 def schedule_once() -> int:
@@ -23,8 +34,9 @@ def schedule_once() -> int:
         recovered = recover_orphaned_jobs(session)
         if recovered:
             logger.info("Recovered %s orphaned jobs", recovered)
-        
+
         from app.outbox import create_outbox_event, relay_outbox_events
+
         relayed = relay_outbox_events(session)
         if relayed:
             logger.info("Relayed %s pending outbox events", relayed)
@@ -52,16 +64,22 @@ def schedule_once() -> int:
         session.commit()
         relay_outbox_events(session)
         return count
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()
 
 
 def main() -> None:
     logger.info("Scheduler started")
-    while True:
-        count = schedule_once()
-        if count:
-            logger.info("Released %s scheduled jobs", count)
+    while not SHUTDOWN_REQUESTED:
+        try:
+            count = schedule_once()
+            if count:
+                logger.info("Released %s scheduled jobs", count)
+        except Exception as exc:
+            logger.error("Scheduler tick failed: %s", exc)
         time.sleep(settings.scheduler_poll_interval_seconds)
 
 

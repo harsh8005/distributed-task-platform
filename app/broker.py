@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from contextlib import suppress
 import json
+import logging
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
 from app.config import get_settings
 
 settings = get_settings()
+logger = logging.getLogger("dtp.broker")
 
 
 @dataclass(slots=True)
@@ -24,6 +27,13 @@ class BrokerClient:
         self.enabled = settings.enable_rabbitmq
         self._connection = None
 
+    def _reset_connection(self) -> None:
+        if self._connection is not None:
+            with suppress(Exception):
+                if getattr(self._connection, "is_open", False):
+                    self._connection.close()
+            self._connection = None
+
     def _connect(self):
         if not self.enabled:
             return None
@@ -33,7 +43,8 @@ class BrokerClient:
             params = pika.URLParameters(settings.rabbitmq_url)
             self._connection = pika.BlockingConnection(params)
             return self._connection
-        except Exception:
+        except Exception as exc:
+            logger.warning("RabbitMQ connection attempt failed: %s", exc)
             self._connection = None
             return None
 
@@ -41,7 +52,7 @@ class BrokerClient:
         if not self.enabled:
             return False
         queue = queue_name or settings.queue_name
-        connection = self._connection or self._connect()
+        connection = self._connection if getattr(self._connection, "is_open", False) else self._connect()
         if not connection:
             return False
         try:
@@ -60,7 +71,9 @@ class BrokerClient:
                 ),
             )
             return True
-        except Exception:
+        except Exception as exc:
+            logger.warning("RabbitMQ publish failed; resetting connection: %s", exc)
+            self._reset_connection()
             return False
 
     def consume(self, handler: Callable[[QueueMessage], None], queue_name: str | None = None) -> None:
@@ -68,11 +81,9 @@ class BrokerClient:
             raise RuntimeError("RabbitMQ is disabled")
 
         queue = queue_name or settings.queue_name
-        connection = self._connection or self._connect()
+        connection = self._connection if getattr(self._connection, "is_open", False) else self._connect()
         if not connection:
             raise RuntimeError("Unable to connect to RabbitMQ")
-
-        import pika
 
         channel = connection.channel()
         channel.queue_declare(queue=queue, durable=True, arguments={"x-max-priority": 10})
@@ -88,7 +99,10 @@ class BrokerClient:
             _ch.basic_ack(delivery_tag=method.delivery_tag)
 
         channel.basic_consume(queue=queue, on_message_callback=on_message)
-        channel.start_consuming()
+        try:
+            channel.start_consuming()
+        finally:
+            self._reset_connection()
 
 
 broker = BrokerClient()

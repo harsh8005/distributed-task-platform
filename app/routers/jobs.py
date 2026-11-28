@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.broker import QueueMessage, broker
 from app.cache import cache
 from app.config import get_settings
 from app.database import get_db
@@ -122,7 +121,9 @@ def retry_single_job(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if job.status == "queued":
-        broker.publish(QueueMessage(job_id=job.id), queue_name=job.queue_name)
+        from app.outbox import relay_outbox_events
+
+        relay_outbox_events(db)
     cache.delete("dashboard:stats")
     return to_job_read(job)
 
