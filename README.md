@@ -19,6 +19,34 @@ The system includes:
 - SQLite for local development and PostgreSQL for Docker
 - optional RabbitMQ and Redis integration
 
+## Live Demo
+
+### End-to-End Execution & Locust Load Test
+![Terminal Live Demo](docs/assets/terminal_demo.gif)
+
+### Swagger UI, Dashboard Stats & Prometheus Metrics Walkthrough
+![UI Walkthrough](docs/assets/ui_walkthrough.gif)
+
+<details>
+<summary>Static Screenshots (Swagger UI, Dashboard Stats, Prometheus Metrics)</summary>
+
+| Swagger UI (`/docs`) | Prometheus Metrics (`/metrics`) |
+| :---: | :---: |
+| ![Swagger UI](docs/assets/swagger_ui.png) | ![Prometheus Metrics](docs/assets/prometheus_metrics.png) |
+
+</details>
+
+### Measured Local Benchmark (Locust, 20 Concurrent Users, 15s, SQLite Polling Mode)
+
+| Endpoint / Flow | Requests | Error Rate | Median | p95 | Max |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `POST /jobs` (Create + Outbox) | 164 | 0.00% | 23 ms | 130 ms | 220 ms |
+| `GET /jobs/{id}` (Status) | 94 | 0.00% | 8 ms | 65 ms | 110 ms |
+| `GET /jobs/{id}/attempts` | 60 | 0.00% | 8 ms | 110 ms | 170 ms |
+| `GET /jobs/dashboard/stats` | 76 | 0.00% | 6 ms | 24 ms | 80 ms |
+| `GET /health` & `/ready` | 46 | 0.00% | 4 ms | 6–7 ms | 19 ms |
+| **Aggregated (incl. Auth)** | **480** | **0.00%** | **15 ms** | **280 ms** | **390 ms** |
+
 ## Architecture
 
 The platform is split into a few core processes:

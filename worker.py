@@ -249,18 +249,29 @@ def poll_database() -> None:
     worker_active_gauge.inc()
     try:
         while not SHUTDOWN_REQUESTED:
-            with session_scope() as db:
-                job = claim_next_job(db, worker_id=WORKER_ID)
-                if job:
-                    process_claimed_job(db, job)
-                    continue
+            try:
+                with session_scope() as db:
+                    job = claim_next_job(db, worker_id=WORKER_ID)
+                    if job:
+                        process_claimed_job(db, job)
+                        continue
+            except Exception as exc:
+                logger.warning("Worker polling tick error: %s", exc)
             time.sleep(settings.worker_poll_interval_seconds)
     finally:
         worker_active_gauge.dec()
 
 
 def main() -> None:
+    from app.database import Base, engine
     from app.tracing import setup_telemetry
+
+    if settings.auto_create_tables:
+        try:
+            Base.metadata.create_all(bind=engine)
+        except Exception as exc:
+            logger.warning("Worker table initialization deferred: %s", exc)
+
     setup_telemetry(service_name="dtp-worker")
     logger.info("Starting worker %s", WORKER_ID)
     if settings.enable_rabbitmq:

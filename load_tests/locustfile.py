@@ -5,12 +5,12 @@ from locust import HttpUser, between, task
 
 class TaskPlatformUser(HttpUser):
     wait_time = between(0.1, 1.0)
-    token = None
-    user_id = None
-    created_job_ids = []
 
     def on_start(self):
         """Register and log in each virtual user upon starting."""
+        self.token = None
+        self.user_id = None
+        self.created_job_ids = []
         unique_suffix = str(uuid.uuid4())[:8]
         self.email = f"loadtest_{unique_suffix}@example.com"
         self.password = "LoadTestPassword123!"
