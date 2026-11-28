@@ -299,6 +299,21 @@ def retry_job(db: Session, job: Job, delay_seconds: int | None = None) -> Job:
     job.completed_at = None
     job.worker_id = None
     db.add(job)
+
+    if job.status == "queued":
+        from app.outbox import create_outbox_event
+
+        create_outbox_event(
+            db,
+            event_type="job.retried",
+            payload={
+                "job_id": job.id,
+                "queue_name": job.queue_name,
+                "priority": job.priority,
+                "correlation_id": job.correlation_id,
+            },
+        )
+
     db.commit()
     db.refresh(job)
     jobs_retried_total.inc()

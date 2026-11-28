@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -19,16 +17,27 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   rabbitmq:
     image: rabbitmq:3-management-alpine
     ports:
       - "5672:5672"
       - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   api:
     build: .
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg2://dtp:dtp@postgres:5432/dtp
       REDIS_URL: redis://redis:6379/0
@@ -42,14 +51,19 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - postgres
-      - redis
-      - rabbitmq
-      - jaeger
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
 
   worker:
     build: .
     command: python worker.py
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg2://dtp:dtp@postgres:5432/dtp
       REDIS_URL: redis://redis:6379/0
@@ -61,14 +75,17 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-production}
       AUTO_CREATE_TABLES: "true"
     depends_on:
-      - api
-      - postgres
-      - rabbitmq
-      - jaeger
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
 
   scheduler:
     build: .
     command: python scheduler.py
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg2://dtp:dtp@postgres:5432/dtp
       REDIS_URL: redis://redis:6379/0
@@ -80,10 +97,12 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-production}
       AUTO_CREATE_TABLES: "true"
     depends_on:
-      - api
-      - postgres
-      - rabbitmq
-      - jaeger
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
 
   jaeger:
     image: jaegertracing/all-in-one:latest

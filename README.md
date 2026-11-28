@@ -90,7 +90,7 @@ development.
 - **Fair Multi-Tenant Concurrency Limits**: Per-tenant concurrency caps (`MAX_CONCURRENT_JOBS_PER_TENANT`) isolate noisy neighbors and prevent queue starvation.
 - **Worker Execution Idempotency**: Guard against duplicate side effects during at-least-once AMQP redeliveries.
 - **Distributed Tracing (OpenTelemetry + Jaeger)**: Cross-service span context propagation across HTTP headers, database queries, and RabbitMQ message headers.
-- **Automated Worker Autoscaler**: Backlog-aware dynamic scaling calculations (`autoscaler.py`).
+- **Automated Worker Autoscaler**: Backlog-aware capacity calculation and Prometheus gauge exporter (`autoscaler.py`).
 - **Locust Load Testing Suite**: Realistic multi-tenant stress tests measuring throughput, p95/p99 latency, and saturation.
 - **Chaos Engineering & Resilience**: Automated failure-injection tests validating recovery from broker outages, crashed worker pods, and poison pills.
 - **Self-Healing Orphan Reclamation**: Background recovery of zombie jobs abandoned by crashed worker pods.
@@ -245,6 +245,7 @@ Typical services exposed by the compose file:
 
 - `POST /auth/register`
 - `POST /auth/login`
+- `POST /auth/refresh`
 - `GET /auth/me`
 
 ### Jobs
@@ -267,6 +268,57 @@ Authorization: Bearer <access_token>
 ```
 
 ## Job Payload Examples
+
+### Deliver a Webhook (with automatic retry/DLQ on non-2xx)
+
+```json
+{
+  "job_type": "webhook",
+  "priority": 9,
+  "payload": {
+    "action": "webhook",
+    "url": "https://httpbin.org/post",
+    "method": "POST",
+    "body": {
+      "event": "order.paid",
+      "order_id": "ord-123"
+    },
+    "timeout_seconds": 5
+  }
+}
+```
+
+### Generate an Aggregated Report
+
+```json
+{
+  "job_type": "report",
+  "payload": {
+    "action": "report",
+    "title": "Q4 Revenue by Region",
+    "group_by": "region",
+    "sum_field": "amount",
+    "rows": [
+      {"region": "us-east", "amount": 120.5},
+      {"region": "eu-west", "amount": 89.0},
+      {"region": "us-east", "amount": 45.5}
+    ]
+  }
+}
+```
+
+### Batch ETL Normalization (`batch_transform`)
+
+```json
+{
+  "job_type": "etl",
+  "payload": {
+    "action": "batch_transform",
+    "operations": ["strip", "lower", "deduplicate", "sort"],
+    "items": [" Alice@Example.COM ", "bob@example.com", "alice@example.com"]
+  }
+}
+```
 
 ### Sum numbers
 
